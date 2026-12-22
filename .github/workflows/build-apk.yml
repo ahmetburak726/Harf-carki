@@ -18,17 +18,15 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-            - name: Build Web App
+      - name: Build Web App
         run: |
           npm install --legacy-peer-deps
           npm run build
-          
-          
 
       - name: Init Capacitor Android
         run: |
           mkdir -p cap-app/www cap-app/assets
-          # Vite genelde dist/, diğerleri build/ klasörü üretir
+
           if [ -d "dist" ]; then
             cp -r dist/* cap-app/www/
           elif [ -d "build" ]; then
@@ -38,7 +36,6 @@ jobs:
             rm -rf cap-app/www/cap-app cap-app/www/.git cap-app/www/.github cap-app/www/assets cap-app/www/node_modules
           fi
 
-          # Görselleri Capacitor assets klasörüne kopyala ve gerçek PNG'ye çevir
           if [ -d "assets" ]; then
             cp -r assets/* cap-app/assets/
             sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
@@ -90,5 +87,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Harf-Çarkı-apk
+          name: harf-carki-apk
           path: cap-app/android/app/build/outputs/apk/debug/app-debug.apk
