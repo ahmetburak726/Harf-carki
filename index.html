@@ -32,13 +32,17 @@
   <img src="./splash.png" alt="Harf Çarkı" style="max-width:85%;max-height:70%;object-fit:contain;" />
 </div>
 <script>
-  setTimeout(function () {
-    var s = document.getElementById('custom-splash');
-    if (s) {
-      s.style.opacity = '0';
-      setTimeout(function () { s.remove(); }, 500);
-    }
-  }, 2000);
+  window.addEventListener('load', function () {
+    setTimeout(function () {
+      var s = document.getElementById('custom-splash');
+      if (s) {
+        s.style.transition = 'opacity 0.6s ease';
+        s.style.opacity = '0';
+        setTimeout(function () { s.remove(); }, 600);
+      }
+    }, 4000); // Görsel yüklendikten sonra net 4 saniye bekler
+  });
+
 </script>
 
 </html>
