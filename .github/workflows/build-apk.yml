@@ -16,7 +16,10 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Init Capacitor Android
         run: |
@@ -34,11 +37,21 @@ jobs:
           </body>
           </html>
           EOF
+
           cd cap-app
           npm init -y
           npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init "Harf Carki" "com.ahmetburak726.harfcarki" --web-dir www
+
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.ahmetburak726.harfcarki",
+            "appName": "Harf Carki",
+            "webDir": "www"
+          }
+          EOF
+
           npx cap add android
+          npx cap sync android
 
       - name: Build Debug APK
         run: |
