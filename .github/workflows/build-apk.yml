@@ -46,7 +46,7 @@ jobs:
               [ -f "$f" ] && convert "$f" cap-app/assets/splash.png && rm -f "$f" || true
             done
           fi
-
+          [ -f "cap-app/assets/splash.png" ] && cp cap-app/assets/splash.png cap-app/www/splash.png || true
           cd cap-app
           npm init -y
           npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/splash-screen
