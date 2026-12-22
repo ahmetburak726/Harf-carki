@@ -23,14 +23,18 @@ jobs:
           mkdir -p cap-app/www cap-app/assets
           cp -r * cap-app/www/ 2>/dev/null || true
           rm -rf cap-app/www/cap-app cap-app/www/.git cap-app/www/.github cap-app/www/assets
-
-          # Görselleri Capacitor assets klasörüne kopyala
+          
           if [ -d "assets" ]; then
             cp -r assets/* cap-app/assets/
-            [ -f "cap-app/assets/İcon.png.jpg" ] && mv "cap-app/assets/İcon.png.jpg" cap-app/assets/icon.png || true
-            [ -f "cap-app/assets/icon.png.jpg" ] && mv "cap-app/assets/icon.png.jpg" cap-app/assets/icon.png || true
-            [ -f "cap-app/assets/splash.png.jpg" ] && mv "cap-app/assets/splash.png.jpg" cap-app/assets/splash.png || true
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+            for f in cap-app/assets/İcon.png.jpg cap-app/assets/icon.png.jpg cap-app/assets/icon.jpg; do
+              [ -f "$f" ] && convert "$f" cap-app/assets/icon.png && rm -f "$f" || true
+            done
+            for f in cap-app/assets/splash.png.jpg cap-app/assets/splash.jpg; do
+              [ -f "$f" ] && convert "$f" cap-app/assets/splash.png && rm -f "$f" || true
+            done
           fi
+
 
           cd cap-app
           npm init -y
