@@ -1,0 +1,6 @@
+{
+  "name": "Harf Carki Oyunu",
+  "description": "A'dan Z'ye çok dilli ve çevrimiçi alfabe kelime bulmaca oyunu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

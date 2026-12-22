@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="#1D4ED8"/>
+  <circle cx="256" cy="256" r="168" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="26"/>
+  <!-- Segmented alphabet wheel accents: emerald correct, amber passed, crimson wrong -->
+  <circle cx="256" cy="256" r="168" fill="none" stroke="#22C55E" stroke-width="26" stroke-linecap="round"
+    stroke-dasharray="280 780" transform="rotate(-90 256 256)"/>
+  <circle cx="256" cy="256" r="168" fill="none" stroke="#FBBF24" stroke-width="26" stroke-linecap="round"
+    stroke-dasharray="140 920" transform="rotate(28 256 256)"/>
+  <circle cx="256" cy="256" r="168" fill="none" stroke="#EF4444" stroke-width="26" stroke-linecap="round"
+    stroke-dasharray="110 950" transform="rotate(98 256 256)"/>
+  <!-- Inner white studio dial -->
+  <circle cx="256" cy="256" r="134" fill="#FFFFFF"/>
+  <!-- Crisp bold A glyph drawn as vector paths so rendering never depends on system fonts -->
+  <path d="M256 168 L322 332 L286 332 L272 296 L240 296 L226 332 L190 332 Z M256 218 L247 268 L265 268 Z" fill="#0F172A" fill-rule="evenodd"/>
+</svg>
