@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  doc,
+  getDoc,
+  onSnapshot,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import { db, generateRoomCode } from './firebase.js';
 import type {
   AnswerReviewItem,
   CategoryId,
-  ClientMessage,
   ClueEntry,
   GameEndReason,
   LetterStatus,
@@ -13,7 +20,6 @@ import type {
   RoomSettings,
   RoomSnapshot,
   ScoreBreakdown,
-  ServerMessage,
   StoreItemId,
   ThemeMode,
 } from './shared/types.ts';
@@ -63,6 +69,17 @@ const STORAGE_NAME = 'harf_carki_name';
 const STORAGE_MUTED = 'harf_carki_muted';
 const SESSION_ROOM = 'harf_carki_room_session';
 
+interface FirebaseRoomData {
+  code: string;
+  hostId: string;
+  phase: 'lobby' | 'playing' | 'ended';
+  settings: RoomSettings;
+  deck: ClueEntry[];
+  players: Record<string, PlayerSummary>;
+  startedAt: number | null;
+  endsAt: number | null;
+}
+
 function findNextIndex(statuses: LetterStatus[], fromIndex: number): number {
   const len = statuses.length;
   for (let step = 1; step <= len; step++) {
@@ -74,6 +91,10 @@ function findNextIndex(statuses: LetterStatus[], fromIndex: number): number {
     if (statuses[idx] === 'passed') return idx;
   }
   return -1;
+}
+
+function makePlayerId(): string {
+  return 'p_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }
 
 export default function App() {
@@ -122,7 +143,6 @@ export default function App() {
   const feedbackIdRef = useRef(0);
   const creditedMatchIdsRef = useRef<Set<string>>(new Set());
 
-  // Sync Tailwind v4 `.dark` class on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -206,14 +226,16 @@ export default function App() {
     total: 0,
   });
 
-  // Online multiplayer state
-  const wsRef = useRef<WebSocket | null>(null);
-  const pendingSendRef = useRef<ClientMessage[]>([]);
-  const [room, setRoom] = useState<RoomSnapshot | null>(null);
+  // Online multiplayer state (Firebase Firestore)
+  const unsubscribeRef = useRef<(() => void) | null>(null);
+  const myPlayerIdRef = useRef<string>('');
+  const activeRoomCodeRef = useRef<string>('');
+  const onlineStartedAtRef = useRef<number | null>(null);
+
+  const [roomData, setRoomData] = useState<FirebaseRoomData | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [onlineStatuses, setOnlineStatuses] = useState<LetterStatus[]>([]);
   const [onlineUserAnswers, setOnlineUserAnswers] = useState<string[]>([]);
-  const [onlineCorrectAnswers, setOnlineCorrectAnswers] = useState<Record<number, string>>({});
   const [onlineHintUsed, setOnlineHintUsed] = useState<boolean[]>([]);
   const [onlineEarnedPoints, setOnlineEarnedPoints] = useState<number[]>([]);
   const [onlineIndex, setOnlineIndex] = useState(0);
@@ -222,7 +244,6 @@ export default function App() {
   const [onlineActiveHint, setOnlineActiveHint] = useState<Record<number, { pattern: string; extra: string }>>({});
   const [onlineRevealed, setOnlineRevealed] = useState<Record<number, string>>({});
   const [onlineStreak, setOnlineStreak] = useState(0);
-  const [onlineScore, setOnlineScore] = useState(0);
   const [onlineBasePoints, setOnlineBasePoints] = useState(0);
   const [onlineStreakBonus, setOnlineStreakBonus] = useState(0);
   const [onlineTimeLeft, setOnlineTimeLeft] = useState(180);
@@ -350,7 +371,6 @@ export default function App() {
     [soloStatuses, soloBasePoints, soloStreakBonus, soloTimeLeft, soloDeck.length, saveBestScore, addWalletPoints]
   );
 
-  // Solo countdown timer
   useEffect(() => {
     if (screen !== 'playing_solo') return;
     const id = window.setInterval(() => {
@@ -517,337 +537,212 @@ export default function App() {
     soundFx.hint(mutedRef.current);
   }, [inventory.reveals, consumeInventory, soloRevealed, soloIndex, soloDeck]);
 
-  // --- WebSocket Online Multiplayer Client ---
-  const sendWs = useCallback((msg: ClientMessage) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
-    } else {
-      pendingSendRef.current.push(msg);
+  // --- Firebase Online Multiplayer ---
+  const subscribeToRoom = useCallback((code: string, myPlayerId: string) => {
+    if (unsubscribeRef.current) {
+      unsubscribeRef.current();
     }
-  }, []);
+    activeRoomCodeRef.current = code;
+    myPlayerIdRef.current = myPlayerId;
 
-  const syncOnlineFromSnapshot = useCallback((snapshot: RoomSnapshot) => {
-    setRoom(snapshot);
-    setOnlineError(null);
-    setLocale(snapshot.settings.locale);
-
-    try {
-      sessionStorage.setItem(
-        SESSION_ROOM,
-        JSON.stringify({ code: snapshot.code, playerId: snapshot.yourPlayerId })
-      );
-    } catch {
-      // Ignore
-    }
-
-    if (snapshot.phase === 'lobby') {
-      setScreen('online');
-      return;
-    }
-
-    if (snapshot.phase === 'playing' && snapshot.clues) {
-      const me = snapshot.players.find((p) => p.id === snapshot.yourPlayerId);
-      const len = snapshot.clues.length;
-      const statuses = me ? me.statuses : Array(len).fill('pending');
-
-      setOnlineStatuses(statuses);
-      setOnlineUserAnswers(Array(len).fill(''));
-      setOnlineCorrectAnswers({});
-      setOnlineHintUsed(Array(len).fill(false));
-      setOnlineEarnedPoints(Array(len).fill(0));
-      setOnlineActiveHint({});
-      setOnlineRevealed({});
-      setOnlinePassLeft(MAX_PASSES);
-      setOnlineHintLeft(MAX_HINTS);
-      setOnlineStreak(0);
-      setOnlineScore(me?.score ?? 0);
-      setOnlineBasePoints(me?.score ?? 0);
-      setOnlineStreakBonus(0);
-      setOnlineFinished(Boolean(me?.finished));
-      setOnlineBreakdown(me?.scoreBreakdown ?? null);
-      setOnlineEndReason(me?.endReason ?? 'all_answered');
-
-      const firstOpen = statuses.findIndex((s) => s === 'pending' || s === 'passed');
-      setOnlineIndex(firstOpen >= 0 ? firstOpen : 0);
-
-      if (snapshot.endsAt) {
-        setOnlineTimeLeft(Math.max(0, Math.floor((snapshot.endsAt - Date.now()) / 1000)));
-      }
-      setFeedback(null);
-      setScreen(me?.finished ? 'results_online' : 'playing_online');
-      return;
-    }
-
-    if (snapshot.phase === 'ended') {
-      const me = snapshot.players.find((p) => p.id === snapshot.yourPlayerId);
-      if (me?.scoreBreakdown) setOnlineBreakdown(me.scoreBreakdown);
-      if (me?.endReason) setOnlineEndReason(me.endReason);
-      setOnlineFinished(true);
-      setScreen('results_online');
-    }
-  }, []);
-
-  const connectSocket = useCallback(() => {
-    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
-      return;
-    }
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      while (pendingSendRef.current.length > 0) {
-        const next = pendingSendRef.current.shift();
-        if (next) ws.send(JSON.stringify(next));
-      }
-    };
-
-    ws.onmessage = (event) => {
-      let msg: ServerMessage;
-      try {
-        msg = JSON.parse(event.data) as ServerMessage;
-      } catch {
+    const roomRef = doc(db, 'rooms', code);
+    const unsub = onSnapshot(roomRef, (snap) => {
+      if (!snap.exists()) {
+        setOnlineError(UI_STRINGS[localeRef.current].roomErrorNotFound);
+        setRoomData(null);
         return;
       }
 
-      if (msg.type === 'room:snapshot') {
-        syncOnlineFromSnapshot(msg.room);
+      const data = snap.data() as FirebaseRoomData;
+      setRoomData(data);
+      setLocale(data.settings.locale);
+
+      if (data.phase === 'lobby') {
+        onlineStartedAtRef.current = null;
+        setScreen('online');
         return;
       }
 
-      if (msg.type === 'room:error') {
-        const t = UI_STRINGS[localeRef.current];
-        if (msg.code === 'NOT_FOUND') {
-          setOnlineError(t.roomErrorNotFound);
-          try {
-            sessionStorage.removeItem(SESSION_ROOM);
-          } catch {
-            // Ignore
-          }
-        } else if (msg.code === 'ALREADY_STARTED') {
-          setOnlineError(t.roomErrorStarted);
-        } else {
-          setOnlineError(t.roomErrorGeneric);
+      if (data.phase === 'playing' && data.startedAt !== onlineStartedAtRef.current) {
+        onlineStartedAtRef.current = data.startedAt;
+        const len = data.deck.length;
+        setOnlineStatuses(Array(len).fill('pending'));
+        setOnlineUserAnswers(Array(len).fill(''));
+        setOnlineHintUsed(Array(len).fill(false));
+        setOnlineEarnedPoints(Array(len).fill(0));
+        setOnlineActiveHint({});
+        setOnlineRevealed({});
+        setOnlinePassLeft(MAX_PASSES);
+        setOnlineHintLeft(MAX_HINTS);
+        setOnlineStreak(0);
+        setOnlineBasePoints(0);
+        setOnlineStreakBonus(0);
+        setOnlineIndex(0);
+        setOnlineFinished(false);
+        setOnlineBreakdown(null);
+        setFeedback(null);
+        if (data.endsAt) {
+          setOnlineTimeLeft(Math.max(0, Math.floor((data.endsAt - Date.now()) / 1000)));
         }
-        return;
+        setScreen('playing_online');
       }
 
-      if (msg.type === 'room:player_joined') {
-        setRoom((prev) => {
-          if (!prev) return prev;
-          if (prev.players.some((p) => p.id === msg.player.id)) return prev;
-          return { ...prev, players: [...prev.players, msg.player] };
-        });
-        return;
-      }
-
-      if (msg.type === 'room:player_updated') {
-        setRoom((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            players: prev.players.map((p) => (p.id === msg.player.id ? msg.player : p)),
-          };
-        });
-        return;
-      }
-
-      if (msg.type === 'room:player_left') {
-        setRoom((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            hostId: msg.hostId,
-            players: prev.players
-              .filter((p) => p.id !== msg.playerId)
-              .map((p) => ({ ...p, isHost: p.id === msg.hostId })),
-          };
-        });
-        return;
-      }
-
-      if (msg.type === 'room:hint_result') {
-        setOnlineHintLeft(msg.hintLeft);
-        setOnlineActiveHint((prev) => ({
-          ...prev,
-          [msg.index]: { pattern: msg.pattern, extra: msg.extra },
-        }));
-        setOnlineHintUsed((prev) => {
-          const next = [...prev];
-          next[msg.index] = true;
-          return next;
-        });
-        soundFx.hint(mutedRef.current);
-        return;
-      }
-
-      if (msg.type === 'room:reveal_result') {
-        setOnlineRevealed((prev) => ({ ...prev, [msg.index]: msg.answer }));
-        setOnlineHintUsed((prev) => {
-          const next = [...prev];
-          next[msg.index] = true;
-          return next;
-        });
-        soundFx.hint(mutedRef.current);
-        return;
-      }
-
-      if (msg.type === 'room:submit_result') {
-        const t = UI_STRINGS[localeRef.current];
-        setOnlineStatuses(msg.player.statuses);
-        setOnlineUserAnswers((prev) => {
-          const next = [...prev];
-          next[msg.index] = msg.userAnswer;
-          return next;
-        });
-        setOnlineCorrectAnswers((prev) => ({
-          ...prev,
-          [msg.index]: msg.correctAnswer,
-        }));
-        setOnlineEarnedPoints((prev) => {
-          const next = [...prev];
-          next[msg.index] = msg.pointsEarned;
-          return next;
-        });
-        setOnlineStreak(msg.streak);
-        setOnlineScore(msg.score);
-        setOnlineBasePoints(msg.basePoints);
-        setOnlineStreakBonus(msg.streakBonus);
-
-        setRoom((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            players: prev.players.map((p) => (p.id === msg.player.id ? msg.player : p)),
-          };
-        });
-
-        if (msg.correct) {
-          soundFx.correct(mutedRef.current);
-          pushFeedback('correct', t.correctFeedback(msg.pointsEarned));
-        } else {
-          soundFx.wrong(mutedRef.current);
-          pushFeedback('wrong', t.wrongFeedback(msg.correctAnswer));
-        }
-
-        if (msg.finished) {
-          setOnlineFinished(true);
-          if (msg.endReason) setOnlineEndReason(msg.endReason);
-          if (msg.scoreBreakdown) {
-            setOnlineBreakdown(msg.scoreBreakdown);
-            saveBestScore(msg.scoreBreakdown.total);
-            setRoom((curr) => {
-              const key = curr ? `${curr.code}:${curr.startedAt ?? 0}` : undefined;
-              addWalletPoints(msg.scoreBreakdown!.total, key);
-              return curr;
-            });
-          }
-          setScreen('results_online');
-          if (msg.endReason === 'all_correct') {
-            soundFx.victory(mutedRef.current);
-          } else {
-            soundFx.gameOver(mutedRef.current);
-          }
-        } else {
-          const nextIdx = findNextIndex(msg.player.statuses, msg.index);
-          if (nextIdx !== -1) setOnlineIndex(nextIdx);
-        }
-        return;
-      }
-
-      if (msg.type === 'room:ended') {
-        setRoom((prev) => {
-          if (!prev) return prev;
-          const me = msg.players.find((p) => p.id === prev.yourPlayerId);
-          if (me?.scoreBreakdown) {
-            setOnlineBreakdown(me.scoreBreakdown);
-            saveBestScore(me.scoreBreakdown.total);
-            addWalletPoints(me.scoreBreakdown.total, `${prev.code}:${prev.startedAt ?? 0}`);
-          }
-          if (me?.endReason) setOnlineEndReason(me.endReason);
-          return {
-            ...prev,
-            phase: 'ended',
-            answersReview: msg.answersReview,
-            players: msg.players,
-          };
-        });
+      if (data.phase === 'ended') {
+        const me = data.players[myPlayerId];
+        if (me?.scoreBreakdown) setOnlineBreakdown(me.scoreBreakdown);
+        if (me?.endReason) setOnlineEndReason(me.endReason);
         setOnlineFinished(true);
         setScreen('results_online');
       }
-    };
+    });
 
-    ws.onclose = () => {
-      wsRef.current = null;
-    };
-  }, [pushFeedback, saveBestScore, addWalletPoints, syncOnlineFromSnapshot]);
-
-  // Deep-link ?room=CODE handling on initial load
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const inviteCode = params.get('room');
-    if (inviteCode && inviteCode.trim().length >= 4) {
-      setInitialJoinCode(inviteCode.trim().toUpperCase());
-      setScreen('online');
-      return;
-    }
-
-    try {
-      const saved = sessionStorage.getItem(SESSION_ROOM);
-      if (saved) {
-        const parsed = JSON.parse(saved) as { code?: string; playerId?: string };
-        if (parsed.code && parsed.playerId) {
-          connectSocket();
-          sendWs({ type: 'room:reconnect', code: parsed.code, playerId: parsed.playerId });
-        }
-      }
-    } catch {
-      // Ignore
-    }
-  }, [connectSocket, sendWs]);
-
-  // Online synchronized countdown timer
-  useEffect(() => {
-    if (screen !== 'playing_online' || !room?.endsAt) return;
-    const tick = () => {
-      const left = Math.max(0, Math.floor(((room.endsAt ?? 0) - Date.now()) / 1000));
-      setOnlineTimeLeft((prev) => {
-        if (left < prev && left <= 10 && left > 0) {
-          soundFx.tick(mutedRef.current);
-        }
-        return left;
-      });
-      if (left === 0 && !onlineFinished) {
-        sendWs({ type: 'room:finish', reason: 'timeout' });
-      }
-    };
-    tick();
-    const id = window.setInterval(tick, 500);
-    return () => window.clearInterval(id);
-  }, [screen, room?.endsAt, onlineFinished, sendWs]);
+    unsubscribeRef.current = unsub;
+  }, []);
 
   const handleCreateRoom = useCallback(
-    (name: string, settings: RoomSettings) => {
+    async (name: string, settings: RoomSettings) => {
       setOnlineError(null);
-      connectSocket();
-      sendWs({ type: 'room:create', name, settings });
+      try {
+        const code = generateRoomCode(6);
+        const myId = makePlayerId();
+        const player: PlayerSummary = {
+          id: myId,
+          name: name.trim() || 'Oyuncu 1',
+          isHost: true,
+          score: 0,
+          correctCount: 0,
+          wrongCount: 0,
+          passedCount: 0,
+          finished: false,
+          statuses: [],
+        };
+
+        const payload: FirebaseRoomData = {
+          code,
+          hostId: myId,
+          phase: 'lobby',
+          settings,
+          deck: [],
+          players: { [myId]: player },
+          startedAt: null,
+          endsAt: null,
+        };
+
+        await setDoc(doc(db, 'rooms', code), payload);
+        try {
+          sessionStorage.setItem(SESSION_ROOM, JSON.stringify({ code, playerId: myId }));
+        } catch {
+          // Ignore
+        }
+        subscribeToRoom(code, myId);
+      } catch (err) {
+        setOnlineError(UI_STRINGS[localeRef.current].roomErrorGeneric);
+        console.error(err);
+      }
     },
-    [connectSocket, sendWs]
+    [subscribeToRoom]
   );
 
   const handleJoinRoom = useCallback(
-    (code: string, name: string) => {
+    async (rawCode: string, name: string) => {
       setOnlineError(null);
-      connectSocket();
-      sendWs({ type: 'room:join', code, name });
+      const code = rawCode.trim().toUpperCase();
+      if (!code) return;
+
+      try {
+        const roomRef = doc(db, 'rooms', code);
+        const snap = await getDoc(roomRef);
+        if (!snap.exists()) {
+          setOnlineError(UI_STRINGS[localeRef.current].roomErrorNotFound);
+          return;
+        }
+        const data = snap.data() as FirebaseRoomData;
+        if (data.phase !== 'lobby') {
+          setOnlineError(UI_STRINGS[localeRef.current].roomErrorStarted);
+          return;
+        }
+
+        const myId = makePlayerId();
+        const player: PlayerSummary = {
+          id: myId,
+          name: name.trim() || 'Oyuncu 2',
+          isHost: false,
+          score: 0,
+          correctCount: 0,
+          wrongCount: 0,
+          passedCount: 0,
+          finished: false,
+          statuses: [],
+        };
+
+        await updateDoc(roomRef, {
+          [`players.${myId}`]: player,
+        });
+
+        try {
+          sessionStorage.setItem(SESSION_ROOM, JSON.stringify({ code, playerId: myId }));
+        } catch {
+          // Ignore
+        }
+        subscribeToRoom(code, myId);
+      } catch (err) {
+        setOnlineError(UI_STRINGS[localeRef.current].roomErrorGeneric);
+        console.error(err);
+      }
     },
-    [connectSocket, sendWs]
+    [subscribeToRoom]
   );
 
+  const handleUpdateRoomSettings = useCallback(async (settings: RoomSettings) => {
+    const code = activeRoomCodeRef.current;
+    if (!code) return;
+    await updateDoc(doc(db, 'rooms', code), { settings });
+  }, []);
+
+  const handleStartMatch = useCallback(async () => {
+    const code = activeRoomCodeRef.current;
+    if (!code || !roomData) return;
+
+    const deck = buildAlphabetDeck(
+      roomData.settings.locale,
+      roomData.settings.category,
+      Date.now(),
+      []
+    );
+    const now = Date.now();
+    const endsAt = now + roomData.settings.durationSeconds * 1000;
+
+    const resetPlayers: Record<string, PlayerSummary> = {};
+    for (const [pid, p] of Object.entries(roomData.players)) {
+      resetPlayers[pid] = {
+        ...p,
+        score: 0,
+        correctCount: 0,
+        wrongCount: 0,
+        passedCount: 0,
+        finished: false,
+        statuses: Array(deck.length).fill('pending'),
+      };
+    }
+
+    await updateDoc(doc(db, 'rooms', code), {
+      phase: 'playing',
+      deck,
+      players: resetPlayers,
+      startedAt: now,
+      endsAt,
+    });
+  }, [roomData]);
+
   const handleLeaveRoom = useCallback(() => {
-    sendWs({ type: 'room:leave' });
-    setRoom(null);
+    if (unsubscribeRef.current) {
+      unsubscribeRef.current();
+      unsubscribeRef.current = null;
+    }
+    activeRoomCodeRef.current = '';
+    myPlayerIdRef.current = '';
+    onlineStartedAtRef.current = null;
+    setRoomData(null);
     setOnlineError(null);
     try {
       sessionStorage.removeItem(SESSION_ROOM);
@@ -855,9 +750,89 @@ export default function App() {
       // Ignore
     }
     setScreen('setup');
-  }, [sendWs]);
+  }, []);
 
-  const handleOnlinePass = useCallback(() => {
+  const finishOnline = useCallback(
+    async (
+      reason: GameEndReason,
+      overrideBase?: number,
+      overrideStreak?: number,
+      overrideStatuses?: LetterStatus[],
+      overrideTimeLeft?: number
+    ) => {
+      if (!roomData || onlineFinished) return;
+      const myId = myPlayerIdRef.current;
+      const code = activeRoomCodeRef.current;
+      const statuses = overrideStatuses ?? onlineStatuses;
+      const basePts = overrideBase ?? onlineBasePoints;
+      const streakPts = overrideStreak ?? onlineStreakBonus;
+      const timeRemaining = overrideTimeLeft ?? onlineTimeLeft;
+      const correctCount = statuses.filter((s) => s === 'correct').length;
+      const wrongCount = statuses.filter((s) => s === 'wrong').length;
+      const passedCount = statuses.filter((s) => s === 'passed').length;
+
+      const breakdown = calculateFinalScoreBreakdown({
+        basePoints: basePts,
+        streakBonus: streakPts,
+        correctCount,
+        totalLetters: roomData.deck.length,
+        remainingSeconds: timeRemaining,
+        endReason: reason,
+      });
+
+      setOnlineFinished(true);
+      setOnlineEndReason(reason);
+      setOnlineBreakdown(breakdown);
+      saveBestScore(breakdown.total);
+      addWalletPoints(breakdown.total, `${code}:${roomData.startedAt ?? 0}`);
+      setScreen('results_online');
+
+      if (reason === 'all_correct') {
+        soundFx.victory(mutedRef.current);
+      } else {
+        soundFx.gameOver(mutedRef.current);
+      }
+
+      const me = roomData.players[myId];
+      if (me && code) {
+        await updateDoc(doc(db, 'rooms', code), {
+          [`players.${myId}`]: {
+            ...me,
+            score: breakdown.total,
+            correctCount,
+            wrongCount,
+            passedCount,
+            finished: true,
+            endReason: reason,
+            scoreBreakdown: breakdown,
+            statuses,
+          },
+        });
+      }
+    },
+    [roomData, onlineFinished, onlineStatuses, onlineBasePoints, onlineStreakBonus, onlineTimeLeft, saveBestScore, addWalletPoints]
+  );
+
+  useEffect(() => {
+    if (screen !== 'playing_online' || !roomData?.endsAt) return;
+    const tick = () => {
+      const left = Math.max(0, Math.floor(((roomData.endsAt ?? 0) - Date.now()) / 1000));
+      setOnlineTimeLeft((prev) => {
+        if (left < prev && left <= 10 && left > 0) {
+          soundFx.tick(mutedRef.current);
+        }
+        return left;
+      });
+      if (left === 0 && !onlineFinished) {
+        finishOnline('timeout', undefined, undefined, undefined, 0);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [screen, roomData?.endsAt, onlineFinished, finishOnline]);
+
+  const handleOnlinePass = useCallback(async () => {
     const t = UI_STRINGS[locale];
     const remaining = onlineStatuses.filter((s) => s === 'pending' || s === 'passed').length;
     if (remaining <= 1) {
@@ -865,11 +840,9 @@ export default function App() {
       return;
     }
 
-    let useExtra = false;
     if (onlinePassLeft > 0) {
       setOnlinePassLeft((p) => p - 1);
     } else if (inventory.extraPasses > 0) {
-      useExtra = true;
       consumeInventory('extraPasses');
     } else {
       return;
@@ -880,43 +853,173 @@ export default function App() {
     setOnlineStatuses(nextStatuses);
     soundFx.pass(mutedRef.current);
     pushFeedback('passed', t.passedFeedback);
-    sendWs({ type: 'room:pass', index: onlineIndex, useExtra });
 
     const nextIdx = findNextIndex(nextStatuses, onlineIndex);
     if (nextIdx !== -1) setOnlineIndex(nextIdx);
-  }, [locale, onlineStatuses, onlinePassLeft, inventory.extraPasses, consumeInventory, onlineIndex, pushFeedback, sendWs]);
+
+    const code = activeRoomCodeRef.current;
+    const myId = myPlayerIdRef.current;
+    if (code && roomData?.players[myId]) {
+      await updateDoc(doc(db, 'rooms', code), {
+        [`players.${myId}.statuses`]: nextStatuses,
+        [`players.${myId}.passedCount`]: nextStatuses.filter((s) => s === 'passed').length,
+      });
+    }
+  }, [locale, onlineStatuses, onlinePassLeft, inventory.extraPasses, consumeInventory, onlineIndex, pushFeedback, roomData]);
 
   const handleOnlineHint = useCallback(() => {
-    if (onlineActiveHint[onlineIndex] || onlineRevealed[onlineIndex]) return;
-    let useExtra = false;
-    if (onlineHintLeft <= 0) {
-      if (inventory.extraHints <= 0) return;
-      useExtra = true;
+    if (!roomData || onlineActiveHint[onlineIndex] || onlineRevealed[onlineIndex]) return;
+    const clue = roomData.deck[onlineIndex];
+    if (!clue) return;
+
+    if (onlineHintLeft > 0) {
+      setOnlineHintLeft((h) => h - 1);
+    } else if (inventory.extraHints > 0) {
       consumeInventory('extraHints');
+    } else {
+      return;
     }
-    sendWs({ type: 'room:hint', index: onlineIndex, useExtra });
-  }, [onlineHintLeft, inventory.extraHints, consumeInventory, onlineActiveHint, onlineRevealed, onlineIndex, sendWs]);
+
+    const pattern = buildHintPattern(clue.answer, roomData.settings.locale);
+    setOnlineActiveHint((prev) => ({
+      ...prev,
+      [onlineIndex]: { pattern, extra: `${clue.answer.trim().length}` },
+    }));
+    setOnlineHintUsed((prev) => {
+      const next = [...prev];
+      next[onlineIndex] = true;
+      return next;
+    });
+    soundFx.hint(mutedRef.current);
+  }, [roomData, onlineHintLeft, inventory.extraHints, consumeInventory, onlineActiveHint, onlineRevealed, onlineIndex]);
 
   const handleOnlineReveal = useCallback(() => {
-    if (inventory.reveals <= 0 || onlineRevealed[onlineIndex]) return;
+    if (!roomData || inventory.reveals <= 0 || onlineRevealed[onlineIndex]) return;
+    const clue = roomData.deck[onlineIndex];
+    if (!clue) return;
+
     consumeInventory('reveals');
-    sendWs({ type: 'room:reveal', index: onlineIndex });
-  }, [inventory.reveals, consumeInventory, onlineRevealed, onlineIndex, sendWs]);
+    setOnlineRevealed((prev) => ({ ...prev, [onlineIndex]: clue.answer }));
+    setOnlineHintUsed((prev) => {
+      const next = [...prev];
+      next[onlineIndex] = true;
+      return next;
+    });
+    soundFx.hint(mutedRef.current);
+  }, [roomData, inventory.reveals, consumeInventory, onlineRevealed, onlineIndex]);
 
   const handleOnlineSubmit = useCallback(
-    (rawAnswer: string) => {
-      sendWs({
-        type: 'room:submit',
-        index: onlineIndex,
-        answer: rawAnswer,
-        hintUsed:
-          Boolean(onlineActiveHint[onlineIndex]) ||
-          Boolean(onlineRevealed[onlineIndex]) ||
-          onlineHintUsed[onlineIndex],
-      });
+    async (rawAnswer: string) => {
+      if (!roomData) return;
+      const clue = roomData.deck[onlineIndex];
+      if (!clue) return;
+
+      const t = UI_STRINGS[roomData.settings.locale];
+      const correct = isAnswerCorrect(rawAnswer, clue, roomData.settings.locale);
+      const hintUsed =
+        onlineHintUsed[onlineIndex] ||
+        Boolean(onlineActiveHint[onlineIndex]) ||
+        Boolean(onlineRevealed[onlineIndex]);
+
+      const nextStatuses = [...onlineStatuses];
+      nextStatuses[onlineIndex] = correct ? 'correct' : 'wrong';
+      const nextAnswers = [...onlineUserAnswers];
+      nextAnswers[onlineIndex] = rawAnswer;
+      const nextEarned = [...onlineEarnedPoints];
+
+      let nextBase = onlineBasePoints;
+      let nextStreakBonus = onlineStreakBonus;
+      let nextStreak = onlineStreak;
+
+      if (correct) {
+        nextStreak += 1;
+        const pts = calculateAnswerPoints(hintUsed, nextStreak);
+        nextBase += pts.base;
+        nextStreakBonus += pts.streakExtra;
+        nextEarned[onlineIndex] = pts.total;
+        soundFx.correct(mutedRef.current);
+        pushFeedback('correct', t.correctFeedback(pts.total));
+      } else {
+        nextStreak = 0;
+        nextEarned[onlineIndex] = 0;
+        soundFx.wrong(mutedRef.current);
+        pushFeedback('wrong', t.wrongFeedback(clue.answer));
+      }
+
+      setOnlineStatuses(nextStatuses);
+      setOnlineUserAnswers(nextAnswers);
+      setOnlineEarnedPoints(nextEarned);
+      setOnlineStreak(nextStreak);
+      setOnlineBasePoints(nextBase);
+      setOnlineStreakBonus(nextStreakBonus);
+
+      const code = activeRoomCodeRef.current;
+      const myId = myPlayerIdRef.current;
+      if (code && roomData.players[myId]) {
+        await updateDoc(doc(db, 'rooms', code), {
+          [`players.${myId}.statuses`]: nextStatuses,
+          [`players.${myId}.score`]: nextBase + nextStreakBonus,
+          [`players.${myId}.correctCount`]: nextStatuses.filter((s) => s === 'correct').length,
+          [`players.${myId}.wrongCount`]: nextStatuses.filter((s) => s === 'wrong').length,
+        });
+      }
+
+      const nextIdx = findNextIndex(nextStatuses, onlineIndex);
+      if (nextIdx === -1) {
+        const allCorrect = nextStatuses.every((s) => s === 'correct');
+        finishOnline(
+          allCorrect ? 'all_correct' : 'all_answered',
+          nextBase,
+          nextStreakBonus,
+          nextStatuses,
+          onlineTimeLeft
+        );
+      } else {
+        setOnlineIndex(nextIdx);
+      }
     },
-    [sendWs, onlineIndex, onlineActiveHint, onlineRevealed, onlineHintUsed]
+    [
+      roomData,
+      onlineIndex,
+      onlineHintUsed,
+      onlineActiveHint,
+      onlineRevealed,
+      onlineStatuses,
+      onlineUserAnswers,
+      onlineEarnedPoints,
+      onlineBasePoints,
+      onlineStreakBonus,
+      onlineStreak,
+      onlineTimeLeft,
+      pushFeedback,
+      finishOnline,
+    ]
   );
+
+  // Deep-link ?room=CODE handling
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const inviteCode = params.get('room');
+    if (inviteCode && inviteCode.trim().length >= 4) {
+      setInitialJoinCode(inviteCode.trim().toUpperCase());
+      setScreen('online');
+    }
+  }, []);
+
+  const roomSnapshot: RoomSnapshot | null = useMemo(() => {
+    if (!roomData) return null;
+    return {
+      code: roomData.code,
+      hostId: roomData.hostId,
+      yourPlayerId: myPlayerIdRef.current,
+      phase: roomData.phase,
+      settings: roomData.settings,
+      players: Object.values(roomData.players),
+      clues: roomData.deck.length > 0 ? toPublicClues(roomData.deck) : undefined,
+      startedAt: roomData.startedAt ?? undefined,
+      endsAt: roomData.endsAt ?? undefined,
+    };
+  }, [roomData]);
 
   const soloPublicClues: PublicClue[] = useMemo(() => toPublicClues(soloDeck), [soloDeck]);
 
@@ -938,29 +1041,20 @@ export default function App() {
   );
 
   const onlineReviewItems: AnswerReviewItem[] = useMemo(() => {
-    const clues = room?.clues ?? [];
-    const answers = room?.answersReview ?? [];
-    return clues.map((c, index) => ({
+    const deck = roomData?.deck ?? [];
+    return deck.map((c, index) => ({
       index,
       letter: c.letter,
       clue: c.clue,
       category: c.category,
-      matchMode: c.matchMode,
-      correctAnswer: answers[index]?.answer ?? onlineCorrectAnswers[index] ?? '—',
+      matchMode: c.matchMode ?? 'starts',
+      correctAnswer: c.answer,
       userAnswer: onlineUserAnswers[index] ?? '',
       status: onlineStatuses[index] ?? 'pending',
       hintUsed: Boolean(onlineHintUsed[index]),
       pointsEarned: onlineEarnedPoints[index] ?? 0,
     }));
-  }, [
-    room?.clues,
-    room?.answersReview,
-    onlineCorrectAnswers,
-    onlineUserAnswers,
-    onlineStatuses,
-    onlineHintUsed,
-    onlineEarnedPoints,
-  ]);
+  }, [roomData?.deck, onlineUserAnswers, onlineStatuses, onlineHintUsed, onlineEarnedPoints]);
 
   const activeNavTab: NavTab =
     screen === 'rules'
@@ -978,9 +1072,9 @@ export default function App() {
       } else if (tab === 'store') {
         setScreen('store');
       } else if (tab === 'online') {
-        if (room?.phase === 'playing' && !onlineFinished) {
+        if (roomData?.phase === 'playing' && !onlineFinished) {
           setScreen('playing_online');
-        } else if (room?.phase === 'ended' || (room && onlineFinished)) {
+        } else if (roomData?.phase === 'ended' || (roomData && onlineFinished)) {
           setScreen('results_online');
         } else {
           setScreen('online');
@@ -989,20 +1083,20 @@ export default function App() {
         setScreen('setup');
       }
     },
-    [room, onlineFinished]
+    [roomData, onlineFinished]
   );
 
   const lockLocaleSwitch =
     screen === 'playing_solo' ||
     screen === 'playing_online' ||
-    (screen === 'online' && Boolean(room));
+    (screen === 'online' && Boolean(roomData));
 
   const onlineEffectiveBreakdown: ScoreBreakdown = onlineBreakdown ?? {
     basePoints: onlineBasePoints,
     streakBonus: onlineStreakBonus,
     timeBonus: 0,
     perfectBonus: 0,
-    total: onlineScore,
+    total: onlineBasePoints + onlineStreakBonus,
   };
 
   return (
@@ -1095,36 +1189,34 @@ export default function App() {
           <OnlineView
             locale={locale}
             defaultSettings={{ locale, category, durationSeconds }}
-            room={room}
+            room={roomSnapshot}
             playerName={playerName}
             onPlayerNameChange={handlePlayerNameChange}
             initialJoinCode={initialJoinCode}
             error={onlineError}
             onCreateRoom={handleCreateRoom}
             onJoinRoom={handleJoinRoom}
-            onUpdateSettings={(settings) =>
-              sendWs({ type: 'room:update_settings', settings })
-            }
-            onStartMatch={() => sendWs({ type: 'room:start' })}
+            onUpdateSettings={handleUpdateRoomSettings}
+            onStartMatch={handleStartMatch}
             onLeaveRoom={handleLeaveRoom}
           />
         )}
 
-        {screen === 'playing_online' && room?.clues && (
+        {screen === 'playing_online' && roomSnapshot?.clues && (
           <GameView
-            locale={room.settings.locale}
-            category={room.settings.category}
-            clues={room.clues}
+            locale={roomSnapshot.settings.locale}
+            category={roomSnapshot.settings.category}
+            clues={roomSnapshot.clues}
             statuses={onlineStatuses}
             activeIndex={onlineIndex}
             timeLeft={onlineTimeLeft}
-            totalDuration={room.settings.durationSeconds}
+            totalDuration={roomSnapshot.settings.durationSeconds}
             passLeft={onlinePassLeft}
             hintLeft={onlineHintLeft}
             inventory={inventory}
             activeHint={onlineActiveHint[onlineIndex] ?? null}
             revealedAnswer={onlineRevealed[onlineIndex] ?? null}
-            score={onlineScore}
+            score={onlineBasePoints + onlineStreakBonus}
             streak={onlineStreak}
             feedback={feedback}
             muted={muted}
@@ -1133,26 +1225,26 @@ export default function App() {
             onPass={handleOnlinePass}
             onHint={handleOnlineHint}
             onReveal={handleOnlineReveal}
-            onFinishEarly={() => sendWs({ type: 'room:finish', reason: 'manual' })}
-            rivals={room.players as PlayerSummary[]}
-            yourPlayerId={room.yourPlayerId}
+            onFinishEarly={() => finishOnline('manual')}
+            rivals={roomSnapshot.players as PlayerSummary[]}
+            yourPlayerId={roomSnapshot.yourPlayerId}
           />
         )}
 
-        {screen === 'results_online' && room && (
+        {screen === 'results_online' && roomSnapshot && (
           <ResultsView
-            locale={room.settings.locale}
+            locale={roomSnapshot.settings.locale}
             endReason={onlineEndReason}
             breakdown={onlineEffectiveBreakdown}
             walletPoints={walletPoints}
-            timeUsedSeconds={Math.max(0, room.settings.durationSeconds - onlineTimeLeft)}
+            timeUsedSeconds={Math.max(0, roomSnapshot.settings.durationSeconds - onlineTimeLeft)}
             reviewItems={onlineReviewItems}
-            onPlayAgain={() => sendWs({ type: 'room:restart' })}
+            onPlayAgain={handleStartMatch}
             onBackToMenu={handleLeaveRoom}
             onOpenStore={() => setScreen('store')}
-            canRestart={room.hostId === room.yourPlayerId && room.phase === 'ended'}
-            leaderboard={room.players}
-            yourPlayerId={room.yourPlayerId}
+            canRestart={roomSnapshot.hostId === roomSnapshot.yourPlayerId}
+            leaderboard={roomSnapshot.players}
+            yourPlayerId={roomSnapshot.yourPlayerId}
           />
         )}
       </div>
