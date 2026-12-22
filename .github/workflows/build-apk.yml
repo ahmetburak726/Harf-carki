@@ -11,7 +11,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 20
 
       - uses: actions/setup-java@v4
         with:
@@ -37,7 +37,7 @@ jobs:
           cd cap-app
           npm init -y
           npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init "Harf Carki" "com.kullaniciadin.harfcarki" --web-dir www
+          npx cap init "Harf Carki" "com.ahmetburak726.harfcarki" --web-dir www
           npx cap add android
 
       - name: Build Debug APK
