@@ -18,12 +18,25 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Build Web App
+        run: |
+          npm install
+          npm run build
+
       - name: Init Capacitor Android
         run: |
           mkdir -p cap-app/www cap-app/assets
-          cp -r * cap-app/www/ 2>/dev/null || true
-          rm -rf cap-app/www/cap-app cap-app/www/.git cap-app/www/.github cap-app/www/assets
-          
+          # Vite genelde dist/, diğerleri build/ klasörü üretir
+          if [ -d "dist" ]; then
+            cp -r dist/* cap-app/www/
+          elif [ -d "build" ]; then
+            cp -r build/* cap-app/www/
+          else
+            cp -r * cap-app/www/ 2>/dev/null || true
+            rm -rf cap-app/www/cap-app cap-app/www/.git cap-app/www/.github cap-app/www/assets cap-app/www/node_modules
+          fi
+
+          # Görselleri Capacitor assets klasörüne kopyala ve gerçek PNG'ye çevir
           if [ -d "assets" ]; then
             cp -r assets/* cap-app/assets/
             sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
@@ -34,7 +47,6 @@ jobs:
               [ -f "$f" ] && convert "$f" cap-app/assets/splash.png && rm -f "$f" || true
             done
           fi
-
 
           cd cap-app
           npm init -y
@@ -60,7 +72,6 @@ jobs:
 
           npx cap add android
 
-          # icon.png veya splash.png varsa Android kaynaklarını otomatik üret
           if [ -f "assets/icon.png" ] || [ -f "assets/splash.png" ]; then
             npx capacitor-assets generate --android
           fi
