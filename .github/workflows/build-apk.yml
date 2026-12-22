@@ -20,13 +20,19 @@ jobs:
 
       - name: Init Capacitor Android
         run: |
-          mkdir -p cap-app/www
+          mkdir -p cap-app/www cap-app/assets
           cp -r * cap-app/www/ 2>/dev/null || true
-          rm -rf cap-app/www/cap-app cap-app/www/.git cap-app/www/.github
+          rm -rf cap-app/www/cap-app cap-app/www/.git cap-app/www/.github cap-app/www/assets
+
+          # Görselleri Capacitor assets klasörüne kopyala
+          if [ -d "assets" ]; then
+            cp -r assets/* cap-app/assets/
+          fi
 
           cd cap-app
           npm init -y
           npm install @capacitor/core @capacitor/cli @capacitor/android
+          npm install -D @capacitor/assets
 
           cat << 'EOF' > capacitor.config.json
           {
@@ -37,6 +43,12 @@ jobs:
           EOF
 
           npx cap add android
+
+          # icon.png veya splash.png varsa Android kaynaklarını otomatik üret
+          if [ -f "assets/icon.png" ] || [ -f "assets/splash.png" ]; then
+            npx capacitor-assets generate --android
+          fi
+
           npx cap sync android
 
       - name: Build Debug APK
@@ -49,5 +61,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Harf-Çarkı-apk
+          name: harf-carki-apk
           path: cap-app/android/app/build/outputs/apk/debug/app-debug.apk
