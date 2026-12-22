@@ -55,7 +55,7 @@ jobs:
           cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.ahmetburak726.harfcarki",
-            "appName": "Harf Çarkı",
+            "appName": "Çarkına Tüküreyim",
             "webDir": "www",
             "plugins": {
               "SplashScreen": {
