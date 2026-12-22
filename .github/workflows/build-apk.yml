@@ -49,7 +49,7 @@ jobs:
           [ -f "cap-app/assets/splash.png" ] && cp cap-app/assets/splash.png cap-app/www/splash.png || true
           cd cap-app
           npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/splash-screen @capacitor/app
+          npm install @capacitor/core @capacitor/cli @capacitor/android @capacitor/splash-screen @capacitor/app npm install firebase
           npm install -D @capacitor/assets
 
           cat << 'EOF' > capacitor.config.json
